@@ -1,0 +1,45 @@
+{
+  "task_id": "cr_001",
+  "difficulty": "easy",
+  "pr_title": "Add user search endpoint",
+  "pr_description": "Adds a new endpoint to search users by name. Uses a simple LIKE query against the users table.",
+  "diff": "diff --git a/app/routes/users.py b/app/routes/users.py\nindex 1a2b3c4..5d6e7f8 100644\n--- a/app/routes/users.py\n+++ b/app/routes/users.py\n@@ -1,5 +1,6 @@\n from flask import Blueprint, request, jsonify\n from app.models import db, User\n+from app.auth import login_required\n \n users_bp = Blueprint('users', __name__)\n \n@@ -15,3 +16,15 @@ def get_user(user_id):\n     if not user:\n         return jsonify({'error': 'User not found'}), 404\n     return jsonify(user.to_dict())\n+\n+@users_bp.route('/users/search')\n+@login_required\n+def search_users():\n+    query = request.args.get('q', '')\n+    if not query:\n+        return jsonify({'error': 'Query parameter q is required'}), 400\n+    \n+    results = db.execute(\n+        f\"SELECT id, name, email FROM users WHERE name LIKE '%{query}%'\"\n+    )\n+    users = [dict(row) for row in results]\n+    return jsonify({'users': users, 'count': len(users)})",
+  "context": {
+    "files": {
+      "app/models.py": "from flask_sqlalchemy import SQLAlchemy\n\ndb = SQLAlchemy()\n\nclass User(db.Model):\n    __tablename__ = 'users'\n    id = db.Column(db.Integer, primary_key=True)\n    name = db.Column(db.String(100), nullable=False)\n    email = db.Column(db.String(255), unique=True, nullable=False)\n    password_hash = db.Column(db.String(255), nullable=False)\n    is_admin = db.Column(db.Boolean, default=False)\n    created_at = db.Column(db.DateTime, server_default=db.func.now())\n\n    def to_dict(self):\n        return {'id': self.id, 'name': self.name, 'email': self.email}\n",
+      "app/auth.py": "from functools import wraps\nfrom flask import request, jsonify, g\nimport jwt\n\ndef login_required(f):\n    @wraps(f)\n    def decorated(*args, **kwargs):\n        token = request.headers.get('Authorization', '').replace('Bearer ', '')\n        if not token:\n            return jsonify({'error': 'Missing token'}), 401\n        try:\n            g.current_user = jwt.decode(token, 'secret', algorithms=['HS256'])\n        except jwt.InvalidTokenError:\n            return jsonify({'error': 'Invalid token'}), 401\n        return f(*args, **kwargs)\n    return decorated\n"
+    }
+  },
+  "planted_issues": [
+    {
+      "id": "issue_1",
+      "category": "security",
+      "severity": "critical",
+      "location": {"file": "app/routes/users.py", "line": 26},
+      "description": "SQL injection vulnerability via unparameterized f-string query. User input is directly interpolated into the SQL string.",
+      "root_cause": "Using f-string interpolation instead of parameterized queries allows arbitrary SQL injection through the q parameter",
+      "key_terms": ["sql injection", "parameterized", "f-string", "user input", "interpolation"],
+      "fix_suggestion": "Use parameterized queries: db.execute('SELECT id, name, email FROM users WHERE name LIKE :q', {'q': f'%{query}%'})"
+    },
+    {
+      "id": "issue_2",
+      "category": "security",
+      "severity": "major",
+      "location": {"file": "app/routes/users.py", "line": 28},
+      "description": "The email field is exposed in search results. This leaks user email addresses to any authenticated user performing a search.",
+      "root_cause": "Search results include email column which may expose PII to unauthorized users",
+      "key_terms": ["email", "pii", "data exposure", "privacy", "leak"],
+      "fix_suggestion": "Remove email from the SELECT clause or add authorization checks for email visibility."
+    },
+    {
+      "id": "issue_3",
+      "category": "performance",
+      "severity": "minor",
+      "location": {"file": "app/routes/users.py", "line": 26},
+      "description": "LIKE query with leading wildcard ('%{query}%') prevents index usage, causing a full table scan on every search request.",
+      "root_cause": "Leading wildcard in LIKE pattern prevents database index usage",
+      "key_terms": ["like", "wildcard", "index", "full table scan", "performance"],
+      "fix_suggestion": "Consider using full-text search (PostgreSQL tsvector) or at minimum add pagination with LIMIT."
+    }
+  ]
+}

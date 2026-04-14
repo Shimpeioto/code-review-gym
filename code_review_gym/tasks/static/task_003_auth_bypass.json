@@ -1,0 +1,64 @@
+{
+  "task_id": "cr_003",
+  "difficulty": "hard",
+  "pr_title": "Add admin panel with user management",
+  "pr_description": "Adds an admin panel where admins can view all users, update roles, and deactivate accounts.",
+  "diff": "diff --git a/app/routes/admin.py b/app/routes/admin.py\nnew file mode 100644\nindex 0000000..a1b2c3d\n--- /dev/null\n+++ b/app/routes/admin.py\n@@ -0,0 +1,58 @@\n+from flask import Blueprint, request, jsonify, g\n+from app.models import db, User\n+from app.auth import login_required\n+\n+admin_bp = Blueprint('admin', __name__, url_prefix='/admin')\n+\n+\n+def admin_required(f):\n+    \"\"\"Check if user is admin. Must be used after @login_required.\"\"\"\n+    from functools import wraps\n+    @wraps(f)\n+    def decorated(*args, **kwargs):\n+        if not g.current_user.get('is_admin'):\n+            return jsonify({'error': 'Admin access required'}), 403\n+        return f(*args, **kwargs)\n+    return decorated\n+\n+\n+@admin_bp.route('/users')\n+@login_required\n+@admin_required\n+def list_users():\n+    page = request.args.get('page', 1, type=int)\n+    per_page = request.args.get('per_page', 50, type=int)\n+    users = User.query.paginate(page=page, per_page=per_page)\n+    return jsonify({\n+        'users': [u.to_dict() for u in users.items],\n+        'total': users.total,\n+        'pages': users.pages\n+    })\n+\n+\n+@admin_bp.route('/users/<int:user_id>/role', methods=['PUT'])\n+@login_required\n+def update_role(user_id):\n+    data = request.get_json()\n+    user = User.query.get_or_404(user_id)\n+    user.role = data.get('role', user.role)\n+    user.is_admin = data.get('is_admin', user.is_admin)\n+    db.session.commit()\n+    return jsonify(user.to_dict())\n+\n+\n+@admin_bp.route('/users/<int:user_id>/deactivate', methods=['POST'])\n+@login_required\n+@admin_required\n+def deactivate_user(user_id):\n+    user = User.query.get_or_404(user_id)\n+    user.is_active = False\n+    db.session.commit()\n+    return jsonify({'message': f'User {user_id} deactivated'})\n+\n+\n+@admin_bp.route('/users/<int:user_id>', methods=['DELETE'])\n+@login_required\n+@admin_required\n+def delete_user(user_id):\n+    user = User.query.get_or_404(user_id)\n+    db.session.delete(user)\n+    db.session.commit()\n+    return jsonify({'message': f'User {user_id} deleted'})",
+  "context": {
+    "files": {
+      "app/models.py": "from flask_sqlalchemy import SQLAlchemy\n\ndb = SQLAlchemy()\n\nclass User(db.Model):\n    __tablename__ = 'users'\n    id = db.Column(db.Integer, primary_key=True)\n    name = db.Column(db.String(100), nullable=False)\n    email = db.Column(db.String(255), unique=True, nullable=False)\n    password_hash = db.Column(db.String(255), nullable=False)\n    role = db.Column(db.String(20), default='user')\n    is_admin = db.Column(db.Boolean, default=False)\n    is_active = db.Column(db.Boolean, default=True)\n\n    def to_dict(self):\n        return {\n            'id': self.id, 'name': self.name, 'email': self.email,\n            'role': self.role, 'is_admin': self.is_admin, 'is_active': self.is_active\n        }\n"
+    }
+  },
+  "planted_issues": [
+    {
+      "id": "issue_1",
+      "category": "security",
+      "severity": "critical",
+      "location": {"file": "app/routes/admin.py", "line": 35},
+      "description": "Missing @admin_required decorator on update_role endpoint. Any authenticated user can change any other user's role and grant themselves admin privileges via PUT /admin/users/<id>/role.",
+      "root_cause": "The update_role endpoint has @login_required but is missing @admin_required, allowing privilege escalation",
+      "key_terms": ["admin_required", "missing decorator", "privilege escalation", "authorization", "role update"],
+      "fix_suggestion": "Add @admin_required decorator between @login_required and the function definition."
+    },
+    {
+      "id": "issue_2",
+      "category": "security",
+      "severity": "critical",
+      "location": {"file": "app/routes/admin.py", "line": 38},
+      "description": "The is_admin field can be set directly from request JSON input. Even with the admin_required fix, an admin could elevate another user to admin without audit trail or approval workflow.",
+      "root_cause": "Mass assignment vulnerability: is_admin field is directly assignable from user input without whitelist validation",
+      "key_terms": ["mass assignment", "is_admin", "whitelist", "input validation", "privilege"],
+      "fix_suggestion": "Whitelist allowed fields explicitly. Separate admin promotion into a dedicated endpoint with additional safeguards (e.g., require superadmin role)."
+    },
+    {
+      "id": "issue_3",
+      "category": "architecture",
+      "severity": "major",
+      "location": {"file": "app/routes/admin.py", "line": 48},
+      "description": "Admin can deactivate their own account, potentially locking all admins out of the system if there's only one admin.",
+      "root_cause": "No self-deactivation guard: admin can deactivate themselves, creating a system with no active admins",
+      "key_terms": ["self-deactivation", "last admin", "lockout", "guard"],
+      "fix_suggestion": "Add guard: if user_id == g.current_user['id']: return error. Also check if this is the last active admin before deactivation."
+    },
+    {
+      "id": "issue_4",
+      "category": "bug",
+      "severity": "major",
+      "location": {"file": "app/routes/admin.py", "line": 56},
+      "description": "Hard delete of users will cascade-fail if the user has foreign key references (orders, cart items, etc.). Should use soft delete (set is_active=False) instead of db.session.delete().",
+      "root_cause": "Hard delete without handling foreign key constraints will raise IntegrityError for users with related records",
+      "key_terms": ["hard delete", "soft delete", "foreign key", "cascade", "IntegrityError"],
+      "fix_suggestion": "Replace db.session.delete(user) with user.is_active = False (soft delete). Or add cascade rules to the model."
+    },
+    {
+      "id": "issue_5",
+      "category": "security",
+      "severity": "minor",
+      "location": {"file": "app/routes/admin.py", "line": 25},
+      "description": "per_page parameter is user-controlled with no upper bound. A malicious admin could request per_page=1000000, causing the database to load all users into memory at once.",
+      "root_cause": "Unbounded pagination parameter allows denial of service through excessive memory allocation",
+      "key_terms": ["pagination", "per_page", "unbounded", "denial of service", "limit"],
+      "fix_suggestion": "Add max limit: per_page = min(request.args.get('per_page', 50, type=int), 100)"
+    }
+  ]
+}

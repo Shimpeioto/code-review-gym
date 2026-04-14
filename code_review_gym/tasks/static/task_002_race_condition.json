@@ -1,0 +1,55 @@
+{
+  "task_id": "cr_002",
+  "difficulty": "medium",
+  "pr_title": "Add inventory reservation for checkout",
+  "pr_description": "When a user starts checkout, reserve the items in their cart so other users can't buy them. Reservation expires after 15 minutes.",
+  "diff": "diff --git a/app/services/checkout.py b/app/services/checkout.py\nindex 1a2b3c4..5d6e7f8 100644\n--- a/app/services/checkout.py\n+++ b/app/services/checkout.py\n@@ -1,6 +1,8 @@\n from datetime import datetime, timedelta\n from app.models import db, Order, Product, CartItem\n+from app.services.inventory import get_stock, reduce_stock\n \n+RESERVATION_MINUTES = 15\n \n class CheckoutService:\n     def __init__(self, user_id: int):\n@@ -10,10 +12,30 @@ class CheckoutService:\n     def get_cart_items(self):\n         return CartItem.query.filter_by(user_id=self.user_id).all()\n \n+    def reserve_items(self):\n+        \"\"\"Reserve cart items for checkout.\"\"\"\n+        cart_items = self.get_cart_items()\n+        reservations = []\n+        \n+        for item in cart_items:\n+            stock = get_stock(item.product_id)\n+            if stock >= item.quantity:\n+                reduce_stock(item.product_id, item.quantity)\n+                reservations.append({\n+                    'product_id': item.product_id,\n+                    'quantity': item.quantity,\n+                    'expires_at': datetime.utcnow() + timedelta(minutes=RESERVATION_MINUTES)\n+                })\n+            else:\n+                # Rollback previous reservations\n+                for res in reservations:\n+                    reduce_stock(res['product_id'], -res['quantity'])\n+                raise ValueError(f\"Insufficient stock for product {item.product_id}\")\n+        \n+        return reservations\n+\n     def create_order(self):\n         cart_items = self.get_cart_items()\n         total = sum(item.product.price * item.quantity for item in cart_items)\n-\n         order = Order(\n             user_id=self.user_id,\n             total=total,",
+  "context": {
+    "files": {
+      "app/services/inventory.py": "from app.models import db, Product\n\ndef get_stock(product_id: int) -> int:\n    product = Product.query.get(product_id)\n    return product.stock if product else 0\n\ndef reduce_stock(product_id: int, quantity: int):\n    product = Product.query.get(product_id)\n    if product:\n        product.stock -= quantity\n        db.session.commit()\n",
+      "app/models.py": "from flask_sqlalchemy import SQLAlchemy\n\ndb = SQLAlchemy()\n\nclass Product(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    name = db.Column(db.String(200))\n    price = db.Column(db.Float)\n    stock = db.Column(db.Integer, default=0)\n\nclass CartItem(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    user_id = db.Column(db.Integer, nullable=False)\n    product_id = db.Column(db.Integer, db.ForeignKey('product.id'))\n    quantity = db.Column(db.Integer, default=1)\n    product = db.relationship('Product')\n\nclass Order(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    user_id = db.Column(db.Integer, nullable=False)\n    total = db.Column(db.Float)\n    status = db.Column(db.String(20), default='pending')\n"
+    }
+  },
+  "planted_issues": [
+    {
+      "id": "issue_1",
+      "category": "bug",
+      "severity": "critical",
+      "location": {"file": "app/services/checkout.py", "line": 19},
+      "description": "Race condition: get_stock and reduce_stock are not atomic. Two concurrent checkouts can both read sufficient stock, then both reduce it, resulting in negative inventory.",
+      "root_cause": "Check-then-act pattern without locking or atomic database operations allows concurrent users to over-reserve inventory",
+      "key_terms": ["race condition", "atomic", "concurrent", "locking", "check-then-act", "negative inventory"],
+      "fix_suggestion": "Use SELECT FOR UPDATE or database-level atomic decrement: UPDATE products SET stock = stock - :qty WHERE id = :id AND stock >= :qty"
+    },
+    {
+      "id": "issue_2",
+      "category": "bug",
+      "severity": "major",
+      "location": {"file": "app/services/checkout.py", "line": 27},
+      "description": "Rollback uses reduce_stock with negative quantity to restore stock, but reduce_stock commits after each call. If the process crashes mid-rollback, some reservations are restored and others are not, leaving inventory in an inconsistent state.",
+      "root_cause": "Individual commits per stock change instead of a single transaction means partial rollback is possible on crash",
+      "key_terms": ["rollback", "transaction", "commit", "inconsistent", "partial", "crash"],
+      "fix_suggestion": "Wrap the entire reservation loop in a single database transaction. Commit only after all reservations succeed."
+    },
+    {
+      "id": "issue_3",
+      "category": "architecture",
+      "severity": "major",
+      "location": {"file": "app/services/checkout.py", "line": 22},
+      "description": "Reservations are stored as in-memory dicts but never persisted to the database. If the server restarts, all active reservations are lost and the reserved stock is permanently deducted.",
+      "root_cause": "Reservation state is only held in memory, not in a database table, so it does not survive process restarts",
+      "key_terms": ["reservation", "persist", "database", "memory", "restart", "lost"],
+      "fix_suggestion": "Create a Reservation model and persist reservations to the database. Add a background job to expire and release old reservations."
+    },
+    {
+      "id": "issue_4",
+      "category": "edge_case",
+      "severity": "minor",
+      "location": {"file": "app/services/checkout.py", "line": 16},
+      "description": "No check for empty cart. If the cart is empty, reserve_items returns an empty list without error, potentially allowing an order to be created with zero items.",
+      "root_cause": "Missing guard clause for empty cart allows silent no-op reservation",
+      "key_terms": ["empty cart", "guard clause", "validation"],
+      "fix_suggestion": "Add a check at the start: if not cart_items: raise ValueError('Cart is empty')"
+    }
+  ]
+}

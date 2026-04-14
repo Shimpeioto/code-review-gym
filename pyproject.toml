@@ -1,0 +1,8 @@
+[project]
+name = "human-data-rl-environments"
+version = "0.1.0"
+description = "RL environments for AI code review judgment training"
+requires-python = ">=3.11"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]

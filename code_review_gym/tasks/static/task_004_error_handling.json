@@ -1,0 +1,54 @@
+{
+  "task_id": "cr_004",
+  "difficulty": "medium",
+  "pr_title": "Add file upload endpoint for user avatars",
+  "pr_description": "Users can upload avatar images via POST /users/<id>/avatar. Supports JPEG and PNG, max 5MB.",
+  "diff": "diff --git a/app/routes/users.py b/app/routes/users.py\nindex 1a2b3c4..5d6e7f8 100644\n--- a/app/routes/users.py\n+++ b/app/routes/users.py\n@@ -1,6 +1,8 @@\n import os\n+import uuid\n from flask import Blueprint, request, jsonify, g\n from app.models import db, User\n from app.auth import login_required\n+from werkzeug.utils import secure_filename\n \n users_bp = Blueprint('users', __name__)\n \n@@ -20,3 +22,28 @@ def get_user(user_id):\n     return jsonify(user.to_dict())\n \n \n+UPLOAD_DIR = '/var/uploads/avatars'\n+ALLOWED_EXTENSIONS = {'jpg', 'jpeg', 'png'}\n+MAX_SIZE = 5 * 1024 * 1024  # 5MB\n+\n+\n+@users_bp.route('/users/<int:user_id>/avatar', methods=['POST'])\n+@login_required\n+def upload_avatar(user_id):\n+    file = request.files.get('avatar')\n+    if not file:\n+        return jsonify({'error': 'No file provided'}), 400\n+    \n+    ext = file.filename.rsplit('.', 1)[-1].lower()\n+    if ext not in ALLOWED_EXTENSIONS:\n+        return jsonify({'error': 'File type not allowed'}), 400\n+    \n+    filename = f\"{user_id}_avatar.{ext}\"\n+    filepath = os.path.join(UPLOAD_DIR, filename)\n+    file.save(filepath)\n+    \n+    user = User.query.get(user_id)\n+    user.avatar_url = f'/uploads/avatars/{filename}'\n+    db.session.commit()\n+    \n+    return jsonify({'avatar_url': user.avatar_url})",
+  "context": {
+    "files": {
+      "app/models.py": "from flask_sqlalchemy import SQLAlchemy\n\ndb = SQLAlchemy()\n\nclass User(db.Model):\n    __tablename__ = 'users'\n    id = db.Column(db.Integer, primary_key=True)\n    name = db.Column(db.String(100), nullable=False)\n    email = db.Column(db.String(255), unique=True, nullable=False)\n    avatar_url = db.Column(db.String(500), nullable=True)\n"
+    }
+  },
+  "planted_issues": [
+    {
+      "id": "issue_1",
+      "category": "security",
+      "severity": "critical",
+      "location": {"file": "app/routes/users.py", "line": 31},
+      "description": "No authorization check: any authenticated user can overwrite any other user's avatar by specifying their user_id in the URL. Missing check that g.current_user['id'] == user_id.",
+      "root_cause": "Insecure direct object reference (IDOR): no ownership validation between authenticated user and target user_id",
+      "key_terms": ["IDOR", "authorization", "ownership", "current_user", "user_id"],
+      "fix_suggestion": "Add check: if g.current_user['id'] != user_id: return jsonify({'error': 'Unauthorized'}), 403"
+    },
+    {
+      "id": "issue_2",
+      "category": "security",
+      "severity": "major",
+      "location": {"file": "app/routes/users.py", "line": 36},
+      "description": "File extension check only validates the filename extension, not the actual file content. An attacker could upload a PHP/Python script renamed to .jpg, which could be executed if the upload directory is web-accessible.",
+      "root_cause": "Extension-based validation without content-type or magic byte verification allows arbitrary file upload",
+      "key_terms": ["content-type", "magic bytes", "file validation", "extension bypass", "arbitrary upload"],
+      "fix_suggestion": "Validate actual file content using python-magic or PIL.Image.open() to verify the file is a real image."
+    },
+    {
+      "id": "issue_3",
+      "category": "bug",
+      "severity": "major",
+      "location": {"file": "app/routes/users.py", "line": 39},
+      "description": "Predictable filename pattern (user_id_avatar.ext) makes it trivial to enumerate and access any user's avatar. Also, concurrent uploads from the same user will overwrite each other without error.",
+      "root_cause": "Deterministic filename based on user_id creates enumeration vulnerability and race condition on concurrent uploads",
+      "key_terms": ["predictable", "enumeration", "filename", "uuid", "overwrite"],
+      "fix_suggestion": "Use UUID for filename: filename = f'{uuid.uuid4().hex}.{ext}'. Delete the old avatar file on upload."
+    },
+    {
+      "id": "issue_4",
+      "category": "edge_case",
+      "severity": "minor",
+      "location": {"file": "app/routes/users.py", "line": 43},
+      "description": "No check that User.query.get(user_id) returns a valid user. If the user_id doesn't exist, user is None and user.avatar_url will raise AttributeError.",
+      "root_cause": "Missing null check on database lookup result",
+      "key_terms": ["null check", "AttributeError", "None", "get_or_404"],
+      "fix_suggestion": "Use User.query.get_or_404(user_id) instead of User.query.get(user_id)."
+    }
+  ]
+}

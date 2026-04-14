@@ -1,0 +1,64 @@
+{
+  "task_id": "cr_005",
+  "difficulty": "hard",
+  "pr_title": "Add Stripe payment processing for subscriptions",
+  "pr_description": "Integrates Stripe for subscription billing. Users can subscribe to a plan, and we handle webhook events for payment success/failure.",
+  "diff": "diff --git a/app/services/billing.py b/app/services/billing.py\nnew file mode 100644\nindex 0000000..a1b2c3d\n--- /dev/null\n+++ b/app/services/billing.py\n@@ -0,0 +1,52 @@\n+import stripe\n+from app.models import db, User, Subscription\n+\n+stripe.api_key = 'sk_live_EXAMPLE_FAKE_KEY_FOR_BENCHMARK_ONLY'\n+\n+PLANS = {\n+    'basic': 'price_1ABC',\n+    'pro': 'price_2DEF',\n+    'enterprise': 'price_3GHI',\n+}\n+\n+\n+def create_subscription(user_id: int, plan: str) -> dict:\n+    user = User.query.get(user_id)\n+    \n+    if not user.stripe_customer_id:\n+        customer = stripe.Customer.create(email=user.email, name=user.name)\n+        user.stripe_customer_id = customer.id\n+        db.session.commit()\n+    \n+    subscription = stripe.Subscription.create(\n+        customer=user.stripe_customer_id,\n+        items=[{'price': PLANS[plan]}],\n+    )\n+    \n+    sub = Subscription(\n+        user_id=user_id,\n+        stripe_subscription_id=subscription.id,\n+        plan=plan,\n+        status='active'\n+    )\n+    db.session.add(sub)\n+    db.session.commit()\n+    \n+    return {'subscription_id': subscription.id, 'status': 'active'}\n+\n+\n+def handle_webhook(payload: bytes, sig_header: str) -> dict:\n+    event = stripe.Webhook.construct_event(\n+        payload, sig_header, 'whsec_EXAMPLE_PLACEHOLDER'\n+    )\n+    \n+    if event['type'] == 'invoice.payment_succeeded':\n+        sub_id = event['data']['object']['subscription']\n+        sub = Subscription.query.filter_by(stripe_subscription_id=sub_id).first()\n+        sub.status = 'active'\n+        db.session.commit()\n+    elif event['type'] == 'invoice.payment_failed':\n+        sub_id = event['data']['object']['subscription']\n+        sub = Subscription.query.filter_by(stripe_subscription_id=sub_id).first()\n+        sub.status = 'past_due'\n+        db.session.commit()\n+    \n+    return {'received': True}",
+  "context": {
+    "files": {
+      "app/models.py": "from flask_sqlalchemy import SQLAlchemy\n\ndb = SQLAlchemy()\n\nclass User(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    name = db.Column(db.String(100))\n    email = db.Column(db.String(255), unique=True)\n    stripe_customer_id = db.Column(db.String(255), nullable=True)\n\nclass Subscription(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    user_id = db.Column(db.Integer, db.ForeignKey('user.id'))\n    stripe_subscription_id = db.Column(db.String(255))\n    plan = db.Column(db.String(50))\n    status = db.Column(db.String(20), default='inactive')\n"
+    }
+  },
+  "planted_issues": [
+    {
+      "id": "issue_1",
+      "category": "security",
+      "severity": "critical",
+      "location": {"file": "app/services/billing.py", "line": 4},
+      "description": "Live Stripe secret API key is hardcoded in source code. This key grants full access to the Stripe account including charging customers, issuing refunds, and accessing sensitive financial data. Will be exposed in version control.",
+      "root_cause": "Hardcoded secret API key in source code instead of environment variable",
+      "key_terms": ["api key", "hardcoded", "secret", "stripe", "environment variable", "sk_live"],
+      "fix_suggestion": "Use environment variable: stripe.api_key = os.environ['STRIPE_SECRET_KEY']. Never commit API keys to source code."
+    },
+    {
+      "id": "issue_2",
+      "category": "security",
+      "severity": "critical",
+      "location": {"file": "app/services/billing.py", "line": 41},
+      "description": "Webhook signing secret is hardcoded ('whsec_test_secret'). This appears to be a test value, meaning webhook signature verification may be ineffective in production, allowing forged webhook events.",
+      "root_cause": "Hardcoded webhook secret that appears to be a test placeholder, not a real secret",
+      "key_terms": ["webhook", "signing secret", "hardcoded", "test", "forged", "whsec"],
+      "fix_suggestion": "Use environment variable: os.environ['STRIPE_WEBHOOK_SECRET']. Ensure this is the real production webhook secret."
+    },
+    {
+      "id": "issue_3",
+      "category": "bug",
+      "severity": "major",
+      "location": {"file": "app/services/billing.py", "line": 22},
+      "description": "No validation that 'plan' parameter is a valid key in PLANS dict. If an invalid plan name is passed, PLANS[plan] raises KeyError with a 500 error instead of a descriptive 400 error.",
+      "root_cause": "Missing input validation on plan parameter before dictionary lookup",
+      "key_terms": ["KeyError", "validation", "plan", "input", "400"],
+      "fix_suggestion": "Add validation: if plan not in PLANS: raise ValueError(f'Invalid plan: {plan}. Valid plans: {list(PLANS.keys())}')"
+    },
+    {
+      "id": "issue_4",
+      "category": "bug",
+      "severity": "major",
+      "location": {"file": "app/services/billing.py", "line": 45},
+      "description": "Webhook handler assumes Subscription.query.filter_by().first() always returns a result. If the subscription ID doesn't match any local record, sub is None and sub.status will raise AttributeError.",
+      "root_cause": "Missing null check on database query result in webhook handler",
+      "key_terms": ["null check", "AttributeError", "first()", "webhook", "None"],
+      "fix_suggestion": "Add guard: if sub is None: log warning and return {'received': True} (acknowledge webhook but skip processing)."
+    },
+    {
+      "id": "issue_5",
+      "category": "architecture",
+      "severity": "minor",
+      "location": {"file": "app/services/billing.py", "line": 43},
+      "description": "Webhook handler only processes two event types but silently ignores all others including customer.subscription.deleted, which means cancelled subscriptions are never reflected in the local database.",
+      "root_cause": "Incomplete webhook event handling: subscription cancellation events are not processed",
+      "key_terms": ["webhook", "event types", "subscription.deleted", "cancelled", "incomplete"],
+      "fix_suggestion": "Add handler for customer.subscription.deleted to set sub.status = 'cancelled'. Log unhandled event types for monitoring."
+    }
+  ]
+}
